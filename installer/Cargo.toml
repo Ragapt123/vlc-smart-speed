@@ -1,0 +1,17 @@
+[package]
+name = "smart_speed_installer"
+version = "0.2.0"
+edition = "2021"
+description = "Self-contained offline per-user installer for Smart Speed for VLC"
+license = "LGPL-2.1-or-later"
+
+[[bin]]
+name = "SmartSpeed-VLC-Installer"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

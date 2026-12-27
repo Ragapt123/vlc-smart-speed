@@ -1,0 +1,17 @@
+# Rust build artifacts
+/target/
+/installer/target/
+
+# Compiled binaries & runtime cache (published via GitHub Releases)
+/SmartSpeed-VLC-Installer.exe
+/dist/control/*.dll
+/dist/control/*.old
+/dist/plugins.dat
+/dist/*.dat
+
+# Local OS / editor junk
+.DS_Store
+Thumbs.db
+*.pdb
+*.log
+*.bak*

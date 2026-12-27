@@ -1,0 +1,17 @@
+[package]
+name = "smart_speed_plugin"
+version = "0.2.0"
+edition = "2021"
+description = "Offline local AI dialogue-aware adaptive speed plugin for VLC 3.0 (Silero VAD v5 + smooth stepping)"
+license = "LGPL-2.1-or-later"
+
+[lib]
+name = "smart_speed_plugin"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
