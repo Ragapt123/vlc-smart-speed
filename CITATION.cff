@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+title: "Smart Speed for VLC"
+message: "If you use or reference Smart Speed for VLC, please cite this repository."
+type: software
+version: "0.2.0"
+date-released: "2026-12-27"
+license: "LGPL-2.1-or-later"
+repository-code: "https://github.com/Ragapt123/vlc-smart-speed"
+url: "https://github.com/Ragapt123/vlc-smart-speed"
+authors:
+  - alias: "Ragapt123"
+abstract: >-
+  100% offline native VLC 3.0 (Windows 64-bit) adaptive playback speed plugin
+  written in pure Rust with zero external crates. Uses bundled Silero VAD v5
+  on Windows' built-in ONNX Runtime to keep spoken dialogue at 1.00x while
+  smoothly ramping non-dialogue scenes up to 4.00x, skipping Indian-movie
+  opening title montages and songs, fusing embedded MKV/MP4 and sidecar
+  subtitles, and rendering a VLC-scoped dark graphite overlay, compact strip,
+  and thermal speed heat-map timeline bar.
+keywords:
+  - vlc
+  - vlc-plugin
+  - vlc-media-player
+  - adaptive-playback-speed
+  - skip-silence
+  - dialogue-detection
+  - silero-vad
+  - onnxruntime
+  - offline-ai
+  - rust
+  - windows
+  - bollywood
+  - song-skipper
+  - subtitle-fusion

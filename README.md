@@ -5,10 +5,23 @@
 [![Rust](https://img.shields.io/badge/Rust-zero%20external%20crates-B7410E?style=flat-square)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-LGPL--2.1--or--later-22C55E?style=flat-square)](LICENSE)
 
-**Smart Speed for VLC** is a lightweight, **100% local & offline** native VLC 3.0 plugin written in pure Rust (**zero external crates**). It uses the bundled **Silero VAD v5** neural voice activity detector to keep dialogue crisp at exact **`1.00x`** while smoothly ramping non-dialogue scenes, action sequences, and pauses up to **`4.00x`** — complete with an Indian-movie title montage & song skipper, embedded subtitle fusion, a VLC-scoped dark graphite overlay, compact strip mode, and an opt-in movie heat-map scanner.
+**Smart Speed for VLC** is a free, open-source, **100% local & offline** adaptive playback speed plugin for **VLC media player 3.0 (Windows 64-bit)** written in pure Rust (**zero external crates**). It uses the bundled **Silero VAD v5** AI voice activity detector to automatically keep spoken dialogue at exact **`1.00x`** while smoothly speeding up non-dialogue scenes, silence, action sequences, and pauses up to **`4.00x`** — with an Indian-movie title montage & song skipper, embedded MKV/MP4 subtitle fusion, a VLC-only dark graphite overlay, compact strip mode, and an opt-in movie heat-map scanner.
 
 > [!NOTE]
 > Independent third-party plugin — **not affiliated with or endorsed by VideoLAN / VLC**.
+
+## Contents
+- [Screenshots](#screenshots)
+- [Key Features](#key-features)
+- [How It Works](#how-it-works)
+- [Pace Modes](#pace-modes)
+- [Keyboard Shortcuts](#keyboard-shortcuts-active-only-while-vlc-is-focused)
+- [Installation](#installation)
+- [Building from Source](#building-from-source)
+- [FAQ](#faq)
+- [Local Files & Privacy](#local-files--privacy)
+- [Project Structure](#project-structure)
+- [License & Third-Party Notices](#license--third-party-notices)
 
 ---
 
@@ -66,6 +79,22 @@
 - **Multi-Point Feedback Drawer**
   - Header thumbs-up / thumbs-down buttons open a 3×2 issue drawer (`Too Fast`, `Missed Line`, `Music=Talk`, `Audio Stutter`, `Bad Montage`, `Bad Song`).
   - Stays open so you can log multiple timestamps across a movie; persists segment suppressions (`Bad Montage` / `Bad Song`) per movie and auto-tunes local config parameters.
+
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+    A["VLC Audio Output\n(5.1 / 7.1 / Stereo)"] --> B["Center-Channel Downmix\n+ 16 kHz Resampler"]
+    B --> C["Silero VAD v5\n(local ONNX Runtime)"]
+    D["Embedded MKV/MP4\nor SRT/VTT Subs"] -. "Additive OR" .-> E["Dialogue & Segment\nDecision Engine"]
+    C --> E
+    C --> F["Music / Montage\nAnalyzer"]
+    F --> E
+    E --> G["Smooth Log Ramp\n(1.00x – 4.00x)"]
+    G --> H["VLC Playback Rate\n+ HUD & Heat Map"]
+```
 
 ---
 
@@ -145,6 +174,45 @@ cargo build --release
 Copy-Item -Force target\release\SmartSpeed-VLC-Installer.exe ..\SmartSpeed-VLC-Installer.exe
 Pop-Location
 ```
+
+---
+
+## FAQ
+
+<details>
+<summary><b>Does Smart Speed for VLC work completely offline?</b></summary>
+Yes. Silero VAD v5 (<code>silero_vad.onnx</code>, 2.2 MB) runs locally on Windows' built-in <code>onnxruntime.dll</code>. No network requests, accounts, API keys, or cloud services are used.
+</details>
+
+<details>
+<summary><b>Does it keep dialogue at normal 1.0x speed?</b></summary>
+Yes. <b>Relaxed</b>, <b>Balanced</b>, and <b>Turbo</b> all lock spoken dialogue at exact <code>1.00x</code>. You can optionally boost dialogue speed (<code>0.75–2.00x</code>) in <b>Custom</b> mode and snap back anytime using the green <code>1x</code> button.
+</details>
+
+<details>
+<summary><b>How does it avoid speeding up quiet dialogue or reacting to background music?</b></summary>
+It uses Silero VAD v5 (trained specifically to separate speech from music, groans, screams, rain, and SFX), weights the center dialogue channel on 5.1/7.1 surround tracks, requires <code>160 ms</code> of sustained speech confirmation, and supports additive fusion with embedded MKV/MP4 or sidecar <code>.srt</code>/<code>.vtt</code> subtitles.
+</details>
+
+<details>
+<summary><b>Can it skip songs and title montages in Indian / Bollywood movies?</b></summary>
+Yes. <b>Skip montage</b> is enabled by default for opening non-dialogue credit/logo montages. <b>Skip songs</b> is off by default and can be toggled from the overlay; detected songs appear in <b>magenta</b> and montages in <b>amber</b> on the timeline strip.
+</details>
+
+<details>
+<summary><b>Why doesn't the overlay show over other apps when I Alt-Tab?</b></summary>
+It is intentionally scoped to VLC's foreground window using <code>SetWinEventHook</code>. It hides automatically when you switch away and restores when you return to VLC.
+</details>
+
+<details>
+<summary><b>Does Smart Speed stay enabled between VLC launches?</b></summary>
+No. It always starts <b>OFF</b> every time VLC opens (preserving your saved mode, sliders, and skip preferences). Enable it anytime with <code>Ctrl+Shift+D</code> or the overlay power button.
+</details>
+
+<details>
+<summary><b>How do I uninstall or revert VLC's settings?</b></summary>
+Run <code>SmartSpeed-VLC-Installer.exe</code> and click <b>Uninstall</b> (or pass <code>--uninstall</code>). It restores <code>%APPDATA%\vlc\vlcrc</code>, clears user <code>VLC_PLUGIN_PATH</code>, and removes <code>%LOCALAPPDATA%\VLC-Smart-Speed\</code>.
+</details>
 
 ---
 

@@ -1,0 +1,39 @@
+# Smart Speed for VLC
+
+> Offline native VLC 3.0 (Windows 64-bit) adaptive playback speed plugin written in pure Rust with zero external crates. Keeps dialogue at exact 1.00x using Silero VAD v5 while smoothly speeding up non-dialogue scenes up to 4.00x, skipping Indian-movie title montages and songs, and rendering a VLC-window-only HUD overlay with a seek-bar heat map.
+
+## Quick Facts
+- **Platform:** Windows 10 / 11 (64-bit)
+- **Target Player:** VLC media player 3.0.x (64-bit, plugin ABI `3_0_0f`)
+- **Language / Dependencies:** Pure Rust, zero external crates (`Cargo.lock` has only this crate)
+- **AI Model:** Bundled Silero VAD v5 (`silero_vad.onnx`, 2.2 MB, MIT License) running on Windows' built-in `C:\Windows\System32\onnxruntime.dll` (zero network calls)
+- **License:** GNU LGPL v2.1 or later (`LGPL-2.1-or-later`)
+- **Default Startup State:** Always starts OFF on every VLC launch; cleanly tears down and unloads DLL when VLC closes
+- **Shortcuts (VLC-focused only):** `Ctrl+Shift+S` toggles overlay and heat-map bar; `Ctrl+Shift+D` toggles Smart Speed ON/OFF
+
+## Key Capabilities
+- **Dialogue-aware adaptive speed:** Exact `1.00x` during speech (configurable boost in Custom mode), smooth cosine bell-curve up to `4.00x` across long non-dialogue gaps, proportional logarithmic deceleration to eliminate audio stutter.
+- **Pace modes:** Relaxed (`2.0x` max), Balanced (`4.0x` max, default), Turbo (`4.0x` aggressive ramps), Custom (sliders + `1x` reset button + live ETA).
+- **Indian-movie montage & song skipper:** Opening title montage skip (ON by default), song skip (OFF by default), clickable amber/magenta highlights on the VLC timeline strip.
+- **Embedded & sidecar subtitles:** Zero-crate MKV (`UTF8`/`WEBVTT`/`ASS`/`SSA`), MP4/M4V/MOV (`tx3g`/`text`), and `.srt`/`.vtt` additive OR fusion with Silero VAD.
+- **Opt-in pre-scan & rescan (`SSM2`):** In-memory `libvlc` + `smem` scan at lowest thread priority; saves raw quantized speech probabilities so sensitivity adjusts live without rescanning.
+- **Overlay & compact strip:** Neutral graphite Win32 HUD (HiDPI, multi-monitor, Alt-Tab auto-hide), collapsible `182x36` compact strip with clickable Power, Maximize, and Close buttons, and a 3x2 multi-point feedback drawer.
+
+## Documentation & Links
+- [README](https://github.com/Ragapt123/vlc-smart-speed/blob/main/README.md): Screenshots, full feature overview, installation, source build, FAQ, and local privacy paths
+- [Releases](https://github.com/Ragapt123/vlc-smart-speed/releases): Prebuilt `SmartSpeed-VLC-Installer.exe` (~2.8 MB) and `libsmart_speed_plugin.dll` (~446 KB)
+- [LICENSE](https://github.com/Ragapt123/vlc-smart-speed/blob/main/LICENSE): GNU LGPL v2.1 full text
+- [THIRD_PARTY_NOTICES.md](https://github.com/Ragapt123/vlc-smart-speed/blob/main/THIRD_PARTY_NOTICES.md): Bundled model & upstream attributions
+- [CITATION.cff](https://github.com/Ragapt123/vlc-smart-speed/blob/main/CITATION.cff): Machine-readable software metadata
+
+## Source Layout
+- `src/lib.rs`: VLC `3_0_0f` module entry, `smart_speed` interface, and `smart_speed_vad` audio filter
+- `src/controller.rs`: Pace modes, bell-curve pacing, logarithmic deceleration, ETA, and config
+- `src/silero.rs`: Zero-crate ONNX Runtime 1.17 loader for Silero VAD v5 + 16 kHz resampler
+- `src/vad.rs`: DSP VAD fallback and surround center-channel weighting
+- `src/prescan.rs`: Opt-in background `libvlc` + `smem` pre-scanner (`SSM2` cache)
+- `src/segments.rs`: Title montage & song detector (`MusicAnalyzer`) and suppression store
+- `src/subtitles.rs`, `src/mkv_subs.rs`, `src/mp4_subs.rs`: Subtitle parsing and extraction
+- `src/overlay.rs`, `src/timeline.rs`: Win32 HUD overlay, compact strip, and heat-map bar
+- `src/feedback.rs`: Local feedback log and self-tuning adjustments
+- `installer/src/main.rs`: Single-file offline Win32 installer
