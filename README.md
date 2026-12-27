@@ -4,8 +4,14 @@
 [![VLC](https://img.shields.io/badge/VLC-3.0.x%20(ABI%203__0__0f)-FF8800?style=flat-square)](https://www.videolan.org/vlc/)
 [![Rust](https://img.shields.io/badge/Rust-zero%20external%20crates-B7410E?style=flat-square)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-LGPL--2.1--or--later-22C55E?style=flat-square)](LICENSE)
+[![Download](https://img.shields.io/badge/Download-v0.2.0%20Installer%20(2.8%20MB)-3B82F6?style=flat-square)](https://github.com/Ragapt123/vlc-smart-speed/releases/download/v0.2.0/SmartSpeed-VLC-Installer.exe)
 
 **Smart Speed for VLC** is a free, open-source, **100% local & offline** adaptive playback speed plugin for **VLC media player 3.0 (Windows 64-bit)** written in pure Rust (**zero external crates**). It uses the bundled **Silero VAD v5** AI voice activity detector to automatically keep spoken dialogue at exact **`1.00x`** while smoothly speeding up non-dialogue scenes, silence, action sequences, and pauses up to **`4.00x`** — with an Indian-movie title montage & song skipper, embedded MKV/MP4 subtitle fusion, a VLC-only dark graphite overlay, compact strip mode, and an opt-in movie heat-map scanner.
+
+> [!TIP]
+> **Quick Download (Windows 64-bit, No Admin Required):**
+> - **[Download `SmartSpeed-VLC-Installer.exe` (v0.2.0, ~2.8 MB)](https://github.com/Ragapt123/vlc-smart-speed/releases/download/v0.2.0/SmartSpeed-VLC-Installer.exe)**
+> - **[All Releases & Standalone DLL (`libsmart_speed_plugin.dll`)](https://github.com/Ragapt123/vlc-smart-speed/releases/tag/v0.2.0)**
 
 > [!NOTE]
 > Independent third-party plugin — **not affiliated with or endorsed by VideoLAN / VLC**.
@@ -17,6 +23,7 @@
 - [Pace Modes](#pace-modes)
 - [Keyboard Shortcuts](#keyboard-shortcuts-active-only-while-vlc-is-focused)
 - [Installation](#installation)
+- [Uninstallation](#uninstallation)
 - [Building from Source](#building-from-source)
 - [FAQ](#faq)
 - [Local Files & Privacy](#local-files--privacy)
@@ -122,15 +129,15 @@ flowchart LR
 
 ### Option 1: Single-File Installer *(Recommended — No Admin Required)*
 1. Close VLC if it is open.
-2. Download and run **`SmartSpeed-VLC-Installer.exe`** from the [Releases](../../releases) page.
-3. Click **Install Smart Speed**.
+2. Download **[`SmartSpeed-VLC-Installer.exe` (v0.2.0)](https://github.com/Ragapt123/vlc-smart-speed/releases/download/v0.2.0/SmartSpeed-VLC-Installer.exe)** (or browse [all releases](https://github.com/Ragapt123/vlc-smart-speed/releases/tag/v0.2.0)).
+3. Run the installer and click **Install Smart Speed**.
    - Installs per-user to `%LOCALAPPDATA%\VLC-Smart-Speed\plugins\control\`
    - Sets user `VLC_PLUGIN_PATH`
    - Updates `%APPDATA%\vlc\vlcrc` (`extraintf=smart_speed`, `file-caching=300`, smoothed `scaletempo` settings — original backed up)
    - Regenerates VLC's plugin cache via `vlc-cache-gen.exe`
 4. Launch VLC and press **`Ctrl + Shift + S`** to open the overlay.
 
-> Supports silent CLI flags: `--silent` and `--uninstall`. Click **Uninstall** inside the installer GUI anytime to restore VLC settings cleanly.
+> Supports silent CLI installation: `SmartSpeed-VLC-Installer.exe --silent`
 
 ### Option 2: PowerShell Script (After Building)
 ```powershell
@@ -144,6 +151,30 @@ flowchart LR
 To launch VLC temporarily without editing global environment variables:
 ```powershell
 .\launch-vlc-smart-speed.ps1 "C:\path\to\movie.mkv"
+```
+
+---
+
+## Uninstallation
+
+Make sure **VLC is closed**, then pick any option:
+
+### Option 1: Installer GUI *(Easiest)*
+Run **[`SmartSpeed-VLC-Installer.exe`](https://github.com/Ragapt123/vlc-smart-speed/releases/download/v0.2.0/SmartSpeed-VLC-Installer.exe)** and click **Uninstall**.
+
+### Option 2: Silent CLI
+```powershell
+.\SmartSpeed-VLC-Installer.exe --uninstall
+```
+
+### Option 3: PowerShell Script (`uninstall.ps1`)
+Removes the per-user install (`%LOCALAPPDATA%\VLC-Smart-Speed\`), clears user `VLC_PLUGIN_PATH`, restores `%APPDATA%\vlc\vlcrc` defaults, and removes a system-wide DLL if present (when run as Admin):
+```powershell
+# Keep saved preferences & cached scans
+.\uninstall.ps1
+
+# Complete cleanup (also removes config, feedback log, cached maps & subtitles)
+.\uninstall.ps1 -RemoveData
 ```
 
 ---

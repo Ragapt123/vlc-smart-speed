@@ -20,7 +20,8 @@
 - **Overlay & compact strip:** Neutral graphite Win32 HUD (HiDPI, multi-monitor, Alt-Tab auto-hide), collapsible `182x36` compact strip with clickable Power, Maximize, and Close buttons, and a 3x2 multi-point feedback drawer.
 
 ## Documentation & Links
-- [README](https://github.com/Ragapt123/vlc-smart-speed/blob/main/README.md): Screenshots, full feature overview, installation, source build, FAQ, and local privacy paths
+- [Download Installer (v0.2.0)](https://github.com/Ragapt123/vlc-smart-speed/releases/download/v0.2.0/SmartSpeed-VLC-Installer.exe): Single-file Windows 64-bit offline installer (~2.8 MB, supports `--silent` and `--uninstall`)
+- [README](https://github.com/Ragapt123/vlc-smart-speed/blob/main/README.md): Screenshots, full feature overview, installation, uninstallation (`uninstall.ps1`), source build, FAQ, and local privacy paths
 - [Releases](https://github.com/Ragapt123/vlc-smart-speed/releases): Prebuilt `SmartSpeed-VLC-Installer.exe` (~2.8 MB) and `libsmart_speed_plugin.dll` (~446 KB)
 - [LICENSE](https://github.com/Ragapt123/vlc-smart-speed/blob/main/LICENSE): GNU LGPL v2.1 full text
 - [THIRD_PARTY_NOTICES.md](https://github.com/Ragapt123/vlc-smart-speed/blob/main/THIRD_PARTY_NOTICES.md): Bundled model & upstream attributions
