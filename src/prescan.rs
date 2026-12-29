@@ -235,11 +235,7 @@ impl TimelineMap {
                     for k in s..i {
                         let elapsed_s = (k - s) as f32 * 0.1;
                         let remaining_s = (i - k) as f32 * 0.1;
-                        let r = if cfg.enabled {
-                            bell_curve_target_rate(elapsed_s, remaining_s, total_s, vd, vf, turbo)
-                        } else {
-                            1.0
-                        };
+                        let r = bell_curve_target_rate(elapsed_s, remaining_s, total_s, vd, vf, turbo);
                         let dt = 0.1 / (r.max(0.25) as f64);
                         slot_rate[k] = r;
                         total_play_s += dt;
@@ -389,7 +385,11 @@ impl TimelineMap {
         if has_probs {
             buf.extend_from_slice(&self.speech_probs);
         }
-        let _ = fs::write(path, buf);
+        // Atomic temp write + rename so an interrupted/cancelled scan never leaves a corrupt `.map`
+        let tmp = path.with_extension("map.tmp");
+        if fs::write(&tmp, buf).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
     }
 
     /// Extracts clean `TitleMontage` & `Song` segments from the scanned slot flags.
@@ -534,6 +534,7 @@ struct LibVlcApi {
     mp_new_from_media: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     mp_release: unsafe extern "C" fn(*mut c_void),
     mp_play: unsafe extern "C" fn(*mut c_void) -> c_int,
+    mp_set_pause: unsafe extern "C" fn(*mut c_void, c_int),
     mp_stop: unsafe extern "C" fn(*mut c_void),
     mp_get_state: unsafe extern "C" fn(*mut c_void) -> c_int,
 }
@@ -559,6 +560,7 @@ unsafe fn load_libvlc() -> Option<LibVlcApi> {
         mp_new_from_media: sym!(c"libvlc_media_player_new_from_media"),
         mp_release: sym!(c"libvlc_media_player_release"),
         mp_play: sym!(c"libvlc_media_player_play"),
+        mp_set_pause: sym!(c"libvlc_media_player_set_pause"),
         mp_stop: sym!(c"libvlc_media_player_stop"),
         mp_get_state: sym!(c"libvlc_media_player_get_state"),
     })
@@ -659,11 +661,16 @@ impl ScanCtx {
         let slot_idx = (time_us / SLOT_US) as usize;
         let prob_u8 = (prob.clamp(0.0, 1.0) * 255.0).round() as u8;
         self.pending_slots.push((slot_idx, cls, prob_u8));
-        // Batch lock updates (~once per 64 chunks = ~2s movie audio) instead of 3,000 locks/sec!
+        // Keep background CPU load gentle so VLC's UI, video, and audio NEVER stutter or hang!
         if self.pending_slots.len() >= 64 {
             self.flush_pending(false);
+            thread::sleep(Duration::from_millis(2));
         }
     }
+}
+
+thread_local! {
+    static SMEM_PRIORITY_SET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 unsafe extern "C" fn smem_audio_prerender(data: *mut c_void, pp_buf: *mut *mut u8, size: usize) {
@@ -690,6 +697,14 @@ unsafe extern "C" fn smem_audio_postrender(
     if data.is_null() || p_buf.is_null() || size == 0 || nb_samples == 0 {
         return;
     }
+    // Lower VLC's OWN transcode/smem worker thread (NOT just the sleeping monitor thread!)
+    // so scanning NEVER starves VLC's playback, rendering, or UI threads.
+    SMEM_PRIORITY_SET.with(|flag| {
+        if !flag.get() {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+            flag.set(true);
+        }
+    });
     let ctx = &mut *(data as *mut ScanCtx);
     if ctx.stop.load(Ordering::Acquire) {
         return;
@@ -706,6 +721,7 @@ unsafe extern "C" fn smem_audio_postrender(
 
 pub struct PrescanHandle {
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     pub map: Arc<Mutex<TimelineMap>>,
     thread: Option<JoinHandle<()>>,
     pub movie_key: String,
@@ -736,6 +752,7 @@ impl PrescanHandle {
         let cached = TimelineMap::load_cached(&movie_key, length_us)?;
         Some(Self {
             stop: Arc::new(AtomicBool::new(true)),
+            paused: Arc::new(AtomicBool::new(false)),
             map: Arc::new(Mutex::new(cached)),
             thread: None,
             movie_key,
@@ -753,6 +770,7 @@ impl PrescanHandle {
         if let Some(cached) = TimelineMap::load_cached(&movie_key, length_us) {
             return Some(Self {
                 stop: Arc::new(AtomicBool::new(true)),
+                paused: Arc::new(AtomicBool::new(false)),
                 map: Arc::new(Mutex::new(cached)),
                 thread: None,
                 movie_key,
@@ -772,30 +790,48 @@ impl PrescanHandle {
     }
 
     fn spawn_fresh(uri: String, movie_key: String, length_us: i64, sensitivity: f32) -> Option<Self> {
-        // Ensure no previous cancelled libvlc scan is still decoding concurrently!
-        wait_for_reaper();
         let map = Arc::new(Mutex::new(TimelineMap::new_for(movie_key.clone(), length_us)));
         let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
+        let paused_bg = Arc::clone(&paused);
         let map_bg = Arc::clone(&map);
 
         let thread = thread::Builder::new()
             .name("smart-speed-prescan".into())
-            .spawn(move || prescan_worker(uri, sensitivity, stop_bg, map_bg))
+            .spawn(move || {
+                // Wait for any previously cancelled libvlc scan OFF the controller/UI thread
+                // so rapid Stop/Rescan NEVER blocks or hangs VLC!
+                wait_for_reaper();
+                if stop_bg.load(Ordering::Acquire) {
+                    return;
+                }
+                prescan_worker(uri, sensitivity, stop_bg, paused_bg, map_bg);
+            })
             .ok()?;
 
         Some(Self {
             stop,
+            paused,
             map,
             thread: Some(thread),
             movie_key,
         })
     }
 
+    pub fn set_paused(&self, pause: bool) {
+        self.paused.store(pause, Ordering::Release);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
     /// Non-blocking cancel tracked by `ACTIVE_REAPERS` (never spawns detached threads)
     /// so rapid Rescan never leaves orphan threads inside the DLL and `close_intf()` joins
     /// every scan thread cleanly before DLL unload!
     pub fn cancel_async(&mut self) {
+        self.paused.store(false, Ordering::Release);
         self.stop.store(true, Ordering::Release);
         if let Some(t) = self.thread.take() {
             if let Ok(mut list) = ACTIVE_REAPERS.lock() {
@@ -812,6 +848,7 @@ impl PrescanHandle {
     }
 
     pub fn stop(&mut self) {
+        self.paused.store(false, Ordering::Release);
         self.stop.store(true, Ordering::Release);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -821,11 +858,19 @@ impl PrescanHandle {
 
 impl Drop for PrescanHandle {
     fn drop(&mut self) {
-        self.stop();
+        // Never block the controller/UI thread on Drop; close_intf() calls wait_for_reaper()
+        // so every cancelled thread is still cleanly joined before DLL unload.
+        self.cancel_async();
     }
 }
 
-fn prescan_worker(uri: String, sensitivity: f32, stop: Arc<AtomicBool>, map: Arc<Mutex<TimelineMap>>) {
+fn prescan_worker(
+    uri: String,
+    sensitivity: f32,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    map: Arc<Mutex<TimelineMap>>,
+) {
     unsafe {
         // Keep background CPU priority LOWEST so VLC playback, overlay UI, and Alt-Tab NEVER stutter!
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
@@ -872,10 +917,16 @@ fn prescan_worker(uri: String, sensitivity: f32, stop: Arc<AtomicBool>, map: Arc
         let args = [
             c"--ignore-config".as_ptr(),
             c"--intf=dummy".as_ptr(),
+            c"--extraintf=".as_ptr(),
             c"--no-video".as_ptr(),
+            c"--vout=dummy".as_ptr(),
+            c"--aout=dummy".as_ptr(),
             c"--no-spu".as_ptr(),
             c"--no-osd".as_ptr(),
             c"--no-stats".as_ptr(),
+            c"--no-metadata-network-access".as_ptr(),
+            c"--no-media-library".as_ptr(),
+            c"--no-auto-preparse".as_ptr(),
             c"--quiet".as_ptr(),
         ];
         let inst = (vlc.vlc_new)(args.len() as c_int, args.as_ptr());
@@ -900,7 +951,21 @@ fn prescan_worker(uri: String, sensitivity: f32, stop: Arc<AtomicBool>, map: Arc
 
         if (vlc.mp_play)(mp) == 0 {
             let mut finished_ok = false;
+            let mut was_paused = false;
             while !stop.load(Ordering::Acquire) {
+                let want_pause = paused.load(Ordering::Acquire);
+                if want_pause != was_paused {
+                    was_paused = want_pause;
+                    (vlc.mp_set_pause)(mp, if want_pause { 1 } else { 0 });
+                    if want_pause {
+                        // Flush already-decoded chunks so progress & heat map freeze cleanly in place
+                        ctx.flush_pending(true);
+                    }
+                }
+                if want_pause {
+                    thread::sleep(Duration::from_millis(120));
+                    continue;
+                }
                 let st = (vlc.mp_get_state)(mp);
                 // libvlc_Ended = 6, libvlc_Error = 7
                 if st == 6 || st == 7 {

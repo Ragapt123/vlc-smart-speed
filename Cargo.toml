@@ -5,7 +5,6 @@ edition = "2021"
 description = "Offline local AI dialogue-aware adaptive playback speed plugin for VLC 3.0 (Silero VAD v5, smooth 4.0x ramping, Indian movie montage & song skipper)"
 license = "LGPL-2.1-or-later"
 repository = "https://github.com/Ragapt123/vlc-smart-speed"
-homepage = "https://github.com/Ragapt123/vlc-smart-speed"
 keywords = ["vlc", "vlc-plugin", "silero-vad", "playback-speed", "offline-ai"]
 categories = ["multimedia::video", "multimedia::audio"]
 

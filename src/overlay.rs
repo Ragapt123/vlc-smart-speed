@@ -60,6 +60,8 @@ const WM_APP_FOCUS_CHANGED: u32 = 0x8003;
 const WM_APP_TOGGLE_ENABLED: u32 = 0x8004;
 
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
 const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 
 const MOD_ALT: u32 = 0x0001;
@@ -616,7 +618,7 @@ fn hover_tooltip(target: HoverTarget) -> (&'static str, u32, u32) {
             rgb(16, 44, 39),
         ),
         HoverTarget::Action(3) => (
-            "Scan or Rescan movie for 4x heat map & total ETA",
+            "Scan, Pause/Resume, or Rescan movie for 4x heat map",
             COL_ACCENT,
             rgb(16, 42, 62),
         ),
@@ -815,17 +817,22 @@ impl OverlayUi {
         let strip_hwnd = self.timeline.as_ref().map(|t| t.hwnd()).unwrap_or(0);
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, &mut pid);
-        if pid == self.our_pid {
-            // Only anchor to VLC's real player window (never to our own overlay or 30px timeline strip!)
-            if fg != self.hwnd && fg != strip_hwnd && IsIconic(fg) == 0 {
-                let mut vr = RECT::default();
-                if GetWindowRect(fg, &mut vr) != 0 && vr.width() >= 240 && vr.height() >= 200 {
-                    self.vlc_hwnd = fg;
-                }
+        if pid != self.our_pid {
+            return false;
+        }
+        // Only anchor to VLC's real visible player window (never overlay, strip, or minimized window).
+        if fg != self.hwnd && fg != strip_hwnd {
+            if IsIconic(fg) != 0 || IsWindowVisible(fg) == 0 {
+                return false;
+            }
+            let mut vr = RECT::default();
+            if GetWindowRect(fg, &mut vr) != 0 && vr.width() >= 240 && vr.height() >= 200 {
+                self.vlc_hwnd = fg;
             }
             return true;
         }
-        false
+        // Foreground is our own overlay/strip: only keep visible while VLC itself is visible & NOT minimized!
+        self.vlc_hwnd != 0 && IsIconic(self.vlc_hwnd) == 0 && IsWindowVisible(self.vlc_hwnd) != 0
     }
 
     unsafe fn set_hotkeys(&mut self, active: bool) {
@@ -994,6 +1001,13 @@ impl OverlayUi {
             self.set_timer(true);
             InvalidateRect(self.hwnd, core::ptr::null(), 0);
         } else {
+            // Clear stuck hover/drag state when hiding on minimize or Alt-Tab!
+            self.hovered = None;
+            if self.dragging_window || self.active_slider.is_some() {
+                self.dragging_window = false;
+                self.active_slider = None;
+                ReleaseCapture();
+            }
             // Always verify actual OS visibility so overlay can NEVER stay stuck over other apps!
             if self.actually_visible || IsWindowVisible(self.hwnd) != 0 {
                 SetWindowPos(
@@ -1036,6 +1050,7 @@ unsafe extern "system" fn win_event_cb(
 static OVERLAY_UI_PTR: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 unsafe fn draw_round_box(hdc: isize, r: RECT, fill: u32, border: u32, radius: i32) {
     let brush = CreateSolidBrush(fill);
@@ -1592,7 +1607,7 @@ unsafe fn paint_overlay(ui: &mut OverlayUi) {
     draw_round_box(mem_dc, sub_rect, sub_fill, sub_border, 5);
     draw_text(mem_dc, ui.f_label, sub_txt, &sub_lbl, sub_rect, DT_CENTER);
 
-    // Row 2 Right: Scan / Stop / Rescan button
+    // Row 2 Right: Scan / Pause / Resume / Rescan button
     let scan_rect = skip_pill_rect(3);
     let scan_hov = ui.hovered == Some(HoverTarget::Action(3));
     let (scan_lbl, scan_fill, scan_border, scan_txt) = if tel.scan_complete {
@@ -1602,8 +1617,15 @@ unsafe fn paint_overlay(ui: &mut OverlayUi) {
             if scan_hov { COL_ACCENT } else { COL_CARD_BORDER },
             if scan_hov { COL_TEXT } else { COL_MUTED },
         )
+    } else if tel.scan_paused && tel.scan_progress > 0.0 {
+        (
+            format!("Resume ({:.0}%)", tel.scan_progress * 100.0),
+            if scan_hov { rgb(56, 46, 20) } else { COL_PILL_BG },
+            COL_AMBER,
+            COL_TEXT,
+        )
     } else if tel.scan_progress > 0.0 {
-        (format!("Stop ({:.0}%)", tel.scan_progress * 100.0), COL_PILL_ACTIVE, COL_ACCENT, COL_TEXT)
+        (format!("Pause ({:.0}%)", tel.scan_progress * 100.0), COL_PILL_ACTIVE, COL_ACCENT, COL_TEXT)
     } else {
         (
             "Scan movie".to_string(),
@@ -1741,6 +1763,8 @@ unsafe fn paint_overlay(ui: &mut OverlayUi) {
             (format!("Manual {:.2}x locked — pick a mode to resume", tel.current_rate), COL_AMBER)
         } else if let Some(ref note) = tel.skip_notice {
             (note.clone(), COL_TEXT)
+        } else if !tel.scan_complete && tel.scan_paused && tel.scan_progress > 0.0 {
+            (format!("Scan paused at {:.0}% — click Resume", tel.scan_progress * 100.0), COL_AMBER)
         } else if tel.playing && !tel.scan_complete && tel.scan_progress > 0.0 {
             (format!("Scanning {:.0}% · {} · {}", tel.scan_progress * 100.0, s_key, d_key), COL_MUTED)
         } else {
@@ -1791,13 +1815,15 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, w_param: usize, l_para
                 if w_param == TIMER_FOCUS_ID {
                     let focused = ui.is_vlc_foreground();
                     ui.set_hotkeys(focused);
+                    let vlc_hidden = ui.vlc_hwnd != 0
+                        && (IsIconic(ui.vlc_hwnd) != 0 || IsWindowVisible(ui.vlc_hwnd) == 0);
                     let strip_vis = ui
                         .timeline
                         .as_ref()
                         .map(|t| t.hwnd() != 0 && IsWindowVisible(t.hwnd()) != 0)
                         .unwrap_or(false);
                     let any_vis = IsWindowVisible(ui.hwnd) != 0 || strip_vis || ui.actually_visible || ui.timer_running;
-                    if !focused && any_vis {
+                    if (!focused || vlc_hidden) && any_vis {
                         ui.sync_focus_state();
                     }
                     return 0;
@@ -1840,11 +1866,10 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, w_param: usize, l_para
                     return 0;
                 }
                 ui.user_wants_visible = !ui.user_wants_visible;
-                if ui.user_wants_visible {
+                if ui.user_wants_visible && ui.is_vlc_foreground() {
                     // Show BOTH overlay card AND timeline progress bar immediately on Ctrl+Shift+S!
                     let cfg = shared().get_config();
                     ui.sync_height(cfg.pace_mode == PaceMode::Custom);
-                    let _ = ui.is_vlc_foreground();
                     ui.position_over_vlc(true);
                     ShowWindow(ui.hwnd, SW_SHOWNOACTIVATE);
                     UpdateWindow(ui.hwnd);
@@ -2011,10 +2036,11 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, w_param: usize, l_para
                 }
                 if skip_pill_rect(3).contains(x, y) {
                     let tel = shared().get_telemetry();
-                    if tel.scan_progress > 0.0 && !tel.scan_complete {
+                    if tel.scan_progress > 0.0 && !tel.scan_complete && !tel.scan_paused {
+                        // Pause active scan in place (keeps progress!)
                         shared().request_scan_stop();
                     } else {
-                        // Starts first scan OR triggers a fresh Rescan (clears old cached map)
+                        // Start first scan, Resume paused scan, OR trigger fresh Rescan after completion
                         shared().request_scan_start();
                     }
                     InvalidateRect(hwnd, core::ptr::null(), 0);
@@ -2179,12 +2205,21 @@ pub struct OverlayHandle {
 
 impl OverlayHandle {
     pub fn start(start_visible: bool) -> Option<Self> {
+        if OVERLAY_ACTIVE.swap(true, Ordering::AcqRel) {
+            return None;
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
-        let thread = thread::Builder::new()
+        let thread = match thread::Builder::new()
             .name("smart-speed-overlay".into())
             .spawn(move || overlay_thread(stop_bg, start_visible))
-            .ok()?;
+        {
+            Ok(t) => t,
+            Err(_) => {
+                OVERLAY_ACTIVE.store(false, Ordering::Release);
+                return None;
+            }
+        };
 
         Some(Self {
             stop,
@@ -2238,6 +2273,7 @@ fn overlay_thread(stop: Arc<AtomicBool>, start_visible: bool) {
         OVERLAY_THREAD_ID.store(GetCurrentThreadId(), Ordering::Release);
         if stop.load(Ordering::Acquire) {
             OVERLAY_THREAD_ID.store(0, Ordering::Release);
+            OVERLAY_ACTIVE.store(false, Ordering::Release);
             return;
         }
         let hinst = GetModuleHandleW(core::ptr::null());
@@ -2281,6 +2317,7 @@ fn overlay_thread(stop: Arc<AtomicBool>, start_visible: bool) {
         if hwnd == 0 {
             UnregisterClassW(cls_name.as_ptr(), hinst);
             OVERLAY_THREAD_ID.store(0, Ordering::Release);
+            OVERLAY_ACTIVE.store(false, Ordering::Release);
             return;
         }
 
@@ -2311,9 +2348,9 @@ fn overlay_thread(stop: Arc<AtomicBool>, start_visible: bool) {
         OVERLAY_UI_PTR.store(ui_ptr as isize, Ordering::Release);
         OVERLAY_HWND.store(hwnd, Ordering::Release);
 
-        // Zero-polling OS foreground hook (WITHOUT SKIPOWNPROCESS so switching INTO VLC
-        // immediately re-registers Ctrl+Shift+S / Ctrl+Shift+D and restores the overlay!).
-        let hook = SetWinEventHook(
+        // Zero-polling OS hooks: foreground changes + minimize start/end so both overlay
+        // and heat-map strip vanish immediately when VLC is minimized or Alt-Tabbed away!
+        let hook_fg = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,
             0,
@@ -2322,9 +2359,18 @@ fn overlay_thread(stop: Arc<AtomicBool>, start_visible: bool) {
             0,
             WINEVENT_OUTOFCONTEXT,
         );
+        let hook_min = SetWinEventHook(
+            EVENT_SYSTEM_MINIMIZESTART,
+            EVENT_SYSTEM_MINIMIZEEND,
+            0,
+            win_event_cb,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
 
-        // 250ms lightweight focus check keeps RegisterHotKey reliably active ONLY while VLC is focused!
-        SetTimer(hwnd, TIMER_FOCUS_ID, 250, core::ptr::null());
+        // 150ms lightweight focus/minimize guard keeps overlay & hotkeys strictly VLC-scoped!
+        SetTimer(hwnd, TIMER_FOCUS_ID, 150, core::ptr::null());
 
         ui.user_wants_visible = start_visible;
         ui.sync_focus_state();
@@ -2340,8 +2386,11 @@ fn overlay_thread(stop: Arc<AtomicBool>, start_visible: bool) {
         }
 
         KillTimer(hwnd, TIMER_FOCUS_ID);
-        if hook != 0 {
-            UnhookWinEvent(hook);
+        if hook_fg != 0 {
+            UnhookWinEvent(hook_fg);
+        }
+        if hook_min != 0 {
+            UnhookWinEvent(hook_min);
         }
         OVERLAY_HWND.store(0, Ordering::Release);
         OVERLAY_UI_PTR.store(0, Ordering::Release);
@@ -2356,5 +2405,6 @@ fn overlay_thread(stop: Arc<AtomicBool>, start_visible: bool) {
         }
         ui.destroy_fonts();
         UnregisterClassW(cls_name.as_ptr(), hinst);
+        OVERLAY_ACTIVE.store(false, Ordering::Release);
     }
 }

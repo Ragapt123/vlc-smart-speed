@@ -423,6 +423,8 @@ unsafe fn paint_strip(st: &StripState) {
             }
         };
         format!("{ts}  ·  {zone}  ·  click to jump")
+    } else if !tel.scan_complete && tel.scan_paused && tel.scan_progress > 0.0 {
+        format!("Scan paused at {:.0}%  ·  click Resume to continue", tel.scan_progress * 100.0)
     } else if !tel.scan_complete && tel.scan_progress > 0.0 {
         format!("Scanning {:.0}%  ·  building fresh heat map & ETA...", tel.scan_progress * 100.0)
     } else {
@@ -610,6 +612,8 @@ impl TimelineStrip {
             }
             InvalidateRect(self.state.hwnd, core::ptr::null(), 0);
         } else if self.state.visible || IsWindowVisible(self.state.hwnd) != 0 {
+            self.state.hover_seg = None;
+            self.state.hover_x = -1;
             SetWindowPos(
                 self.state.hwnd,
                 HWND_NOTOPMOST,

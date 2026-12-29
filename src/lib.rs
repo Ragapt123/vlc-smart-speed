@@ -482,13 +482,30 @@ unsafe extern "C" fn on_vlc_key_pressed(
     VLC_SUCCESS
 }
 
+static INTF_ACTIVE: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "C" fn open_intf(obj: *mut vlc_object_t) -> c_int {
+    // Hard process-wide singleton guard: never allow duplicate `smart_speed` instances
+    // (e.g. if VLC is launched with `--extraintf smart_speed` while `vlcrc` also enables it,
+    // or if a nested `libvlc_new` inside the pre-scanner initializes interface plugins).
+    if INTF_ACTIVE.swap(true, Ordering::AcqRel) {
+        log_msg(
+            obj,
+            VLC_MSG_INFO,
+            MOD_NAME_INTF,
+            "Smart Speed already active in this VLC process — skipping duplicate instance",
+        );
+        return VLC_EGENERIC;
+    }
+
     let Some(a) = api() else {
+        INTF_ACTIVE.store(false, Ordering::Release);
         return VLC_EGENERIC;
     };
     let intf = &mut *(obj as *mut intf_thread_t);
     let playlist = intf.obj.parent;
     if playlist.is_null() {
+        INTF_ACTIVE.store(false, Ordering::Release);
         return VLC_EGENERIC;
     }
 
@@ -550,7 +567,11 @@ unsafe extern "C" fn open_intf(obj: *mut vlc_object_t) -> c_int {
         if let Some(mut ov) = overlay {
             ov.shutdown();
         }
+        if !libvlc.is_null() {
+            (a.var_del_callback)(libvlc, c"key-pressed".as_ptr(), on_vlc_key_pressed, core::ptr::null_mut());
+        }
         (a.playlist_enable_audio_filter)(playlist, MOD_NAME_AFILTER.as_ptr(), false);
+        INTF_ACTIVE.store(false, Ordering::Release);
         return VLC_EGENERIC;
     };
 
@@ -600,6 +621,7 @@ unsafe extern "C" fn close_intf(obj: *mut vlc_object_t) {
         intf.p_sys = core::ptr::null_mut();
     }
     log_msg(obj, VLC_MSG_INFO, MOD_NAME_INTF, "Smart Speed stopped & ready to unload");
+    INTF_ACTIVE.store(false, Ordering::Release);
 }
 
 fn controller_loop(
@@ -765,7 +787,7 @@ fn controller_loop(
         if input.is_null() {
             if was_playing {
                 if let Some(mut ps) = prescan.take() {
-                    ps.stop();
+                    ps.cancel_async();
                 }
                 if let Some(mut j) = mkv_sub_job.take() {
                     j.cancel();
@@ -806,6 +828,7 @@ fn controller_loop(
                 length_us: 0,
                 scan_progress: 0.0,
                 scan_complete: false,
+                scan_paused: false,
                 active_segment: None,
                 manual_override: false,
                 manual_dialogue_alert: false,
@@ -839,52 +862,79 @@ fn controller_loop(
             rate_mismatch_ticks = 0;
         }
 
-        // Handle explicit user-triggered Scan Movie / Rescan / Stop Scan button from the overlay.
+        // Handle explicit user-triggered Scan / Pause / Resume / Rescan button from the overlay.
         match shared().take_scan_action() {
             1 => {
-                if let (Some(uri), Some(len)) = (unsafe { input_get_uri(input) }, unsafe { input_get_length_us(input) }) {
-                    // Non-blocking cancel so UI/controller NEVER hangs waiting for old libvlc teardown!
-                    if let Some(mut ps) = prescan.take() {
-                        ps.cancel_async();
-                    }
-                    // Clear old progress bar, cached heat map, segments, and totals IMMEDIATELY
-                    store.reset();
-                    sub_map = None;
-                    cached_pace_bins.clear();
-                    cached_total_smart_s = 0.0;
-                    cached_total_saved_s = 0.0;
-                    cached_rem_smart_s = 0.0;
-                    last_bins_slots = 0;
-                    last_bins_complete = false;
-                    last_bins_cfg_gen = 0;
-                    let mkey = movie_hash(&uri, len);
-                    if let Some(app) = std::env::var_os("APPDATA") {
-                        let old_map = std::path::PathBuf::from(app).join("vlc").join("smart_speed_segments").join(format!("{mkey}.map"));
-                        let _ = std::fs::remove_file(old_map);
-                    }
-                    // Publish cleared telemetry right away so the bar blanks & button flips to Stop 0%
-                    let mut cleared = shared().get_telemetry();
-                    cleared.scan_progress = 0.006;
-                    cleared.scan_complete = false;
-                    cleared.segments.clear();
-                    cleared.pace_bins.clear();
-                    cleared.total_movie_smart_s = 0.0;
-                    cleared.total_movie_saved_s = 0.0;
-                    shared().set_telemetry(cleared);
-
-                    prescan = PrescanHandle::start_fresh(uri, len, cfg.sensitivity);
-                    if prescan.is_some() {
+                // If an active scan is currently PAUSED, resume it right where it left off!
+                let resumed = if let Some(ref ps) = prescan {
+                    if ps.is_running() && ps.is_paused() {
+                        ps.set_paused(false);
+                        let mut t = shared().get_telemetry();
+                        t.scan_paused = false;
+                        shared().set_telemetry(t);
                         unsafe {
-                            log_msg(intf_obj, VLC_MSG_INFO, MOD_NAME_INTF, "Fresh Rescan started by user (offline, low priority)");
+                            log_msg(intf_obj, VLC_MSG_INFO, MOD_NAME_INTF, "Movie scan resumed from paused position");
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+
+                if !resumed {
+                    if let (Some(uri), Some(len)) = (unsafe { input_get_uri(input) }, unsafe { input_get_length_us(input) }) {
+                        // Non-blocking cancel so UI/controller NEVER hangs waiting for old libvlc teardown!
+                        if let Some(mut ps) = prescan.take() {
+                            ps.cancel_async();
+                        }
+                        // Clear old progress bar, cached heat map, segments, and totals IMMEDIATELY
+                        store.reset();
+                        sub_map = None;
+                        cached_pace_bins.clear();
+                        cached_total_smart_s = 0.0;
+                        cached_total_saved_s = 0.0;
+                        cached_rem_smart_s = 0.0;
+                        last_bins_slots = 0;
+                        last_bins_complete = false;
+                        last_bins_cfg_gen = 0;
+                        let mkey = movie_hash(&uri, len);
+                        if let Some(app) = std::env::var_os("APPDATA") {
+                            let old_map = std::path::PathBuf::from(app).join("vlc").join("smart_speed_segments").join(format!("{mkey}.map"));
+                            let _ = std::fs::remove_file(old_map);
+                        }
+                        // Publish cleared telemetry right away so the bar blanks & button flips to Pause 1%
+                        let mut cleared = shared().get_telemetry();
+                        cleared.scan_progress = 0.006;
+                        cleared.scan_complete = false;
+                        cleared.scan_paused = false;
+                        cleared.segments.clear();
+                        cleared.pace_bins.clear();
+                        cleared.total_movie_smart_s = 0.0;
+                        cleared.total_movie_saved_s = 0.0;
+                        shared().set_telemetry(cleared);
+
+                        prescan = PrescanHandle::start_fresh(uri, len, cfg.sensitivity);
+                        if prescan.is_some() {
+                            unsafe {
+                                log_msg(intf_obj, VLC_MSG_INFO, MOD_NAME_INTF, "Fresh Rescan started by user (offline, low priority)");
+                            }
                         }
                     }
                 }
             }
             2 => {
-                if let Some(mut ps) = prescan.take() {
-                    ps.cancel_async();
-                    unsafe {
-                        log_msg(intf_obj, VLC_MSG_INFO, MOD_NAME_INTF, "Pre-scan stopped by user");
+                // Pause active scan in-place (keeps libvlc decoder & Silero LSTM state intact for seamless Resume!)
+                if let Some(ref ps) = prescan {
+                    if ps.is_running() {
+                        ps.set_paused(true);
+                        let mut t = shared().get_telemetry();
+                        t.scan_paused = true;
+                        shared().set_telemetry(t);
+                        unsafe {
+                            log_msg(intf_obj, VLC_MSG_INFO, MOD_NAME_INTF, "Movie scan paused in place");
+                        }
                     }
                 }
             }
@@ -907,7 +957,7 @@ fn controller_loop(
                 if len != last_length_us {
                     let uri = unsafe { input_get_uri(input) }.unwrap_or_else(|| format!("len_{len}"));
                     if let Some(mut ps) = prescan.take() {
-                        ps.stop();
+                        ps.cancel_async();
                     }
                     cached_pace_bins.clear();
                     last_bins_slots = 0;
@@ -1271,6 +1321,7 @@ fn controller_loop(
 
             // While a fresh audio Rescan is actively running, show its live progress instead of overriding with sub_map!
             let scan_active = prescan.as_ref().map(|p| p.is_running()).unwrap_or(false);
+            let scan_paused_now = prescan.as_ref().map(|p| p.is_running() && p.is_paused()).unwrap_or(false);
             let (scan_progress, scan_complete, scan_segments, pre_speech, pre_gap, _pre_ratio) = if let (Some(ref sm), false) = (&sub_map, scan_active) {
                 let t_now = time_us.unwrap_or(0);
                 let p_sp = sm.lookahead_speech(t_now, 700, 1800);
@@ -1298,7 +1349,7 @@ fn controller_loop(
                     // and at most once per 1.5s while actively scanning or playing (keeps UI 100% responsive!).
                     let need_rebuild = m.complete != last_bins_complete
                         || cur_gen != last_bins_cfg_gen
-                        || now.duration_since(last_bins_rebuild) >= Duration::from_millis(1500);
+                        || now.duration_since(last_bins_rebuild) >= Duration::from_millis(1000);
                     if need_rebuild {
                         let (bins, total_s, saved_s, rem_s) = m.build_heatmap_and_total_at(&cfg, t_now);
                         cached_pace_bins = bins;
@@ -1532,6 +1583,7 @@ fn controller_loop(
                 length_us: length_us.unwrap_or(0),
                 scan_progress,
                 scan_complete,
+                scan_paused: scan_paused_now,
                 active_segment,
                 manual_override,
                 manual_dialogue_alert,
@@ -1560,6 +1612,25 @@ fn controller_loop(
         } else if state == PAUSE_S {
             was_playing = false;
             prev_enabled = cfg.enabled;
+            // Ensure cached `.map` and segments load even when the movie is opened paused!
+            if let Some(len) = length_us {
+                if len > 0 && len != last_length_us {
+                    let uri = unsafe { input_get_uri(input) }.unwrap_or_else(|| format!("len_{len}"));
+                    if let Some(mut ps) = prescan.take() {
+                        ps.cancel_async();
+                    }
+                    cached_pace_bins.clear();
+                    last_bins_slots = 0;
+                    last_bins_complete = false;
+                    last_bins_cfg_gen = 0;
+                    prescan = PrescanHandle::load_cached_only(&uri, len);
+                    store.load_for_movie(&uri, len);
+                    last_length_us = len;
+                    if let Some(t) = time_us {
+                        last_time_us = t;
+                    }
+                }
+            }
             // While paused, keep sensitivity reclassification & unified ETA in sync!
             if (cfg.sensitivity - last_applied_sens).abs() >= 0.01 {
                 if let Some(ref ps) = prescan {
@@ -1572,6 +1643,7 @@ fn controller_loop(
                 last_applied_sens = cfg.sensitivity;
             }
             let scan_active = prescan.as_ref().map(|p| p.is_running()).unwrap_or(false);
+            let scan_paused_now = prescan.as_ref().map(|p| p.is_running() && p.is_paused()).unwrap_or(false);
             let (scan_progress, scan_complete, scan_segments) = if let (Some(ref sm), false) = (&sub_map, scan_active) {
                 let t_now = time_us.unwrap_or(0);
                 if sm.scanned_slots != last_bins_slots || sm.complete != last_bins_complete || cur_gen != last_bins_cfg_gen {
@@ -1588,7 +1660,11 @@ fn controller_loop(
             } else if let Some(ref ps) = prescan {
                 if let Ok(m) = ps.map.lock() {
                     let t_now = time_us.unwrap_or(0);
-                    if m.scanned_slots != last_bins_slots || m.complete != last_bins_complete || cur_gen != last_bins_cfg_gen {
+                    let need_rebuild = m.complete != last_bins_complete
+                        || cur_gen != last_bins_cfg_gen
+                        || (scan_active && now.duration_since(last_bins_rebuild) >= Duration::from_millis(1000))
+                        || (!scan_active && m.scanned_slots != last_bins_slots);
+                    if need_rebuild {
                         let (bins, total_s, saved_s, rem_s) = m.build_heatmap_and_total_at(&cfg, t_now);
                         cached_pace_bins = bins;
                         cached_total_smart_s = total_s;
@@ -1597,6 +1673,7 @@ fn controller_loop(
                         last_bins_slots = m.scanned_slots;
                         last_bins_complete = m.complete;
                         last_bins_cfg_gen = cur_gen;
+                        last_bins_rebuild = now;
                     }
                     let prog = if !m.complete && scan_active { m.progress().max(0.006) } else { m.progress() };
                     (prog, m.complete, m.segments.clone())
@@ -1637,6 +1714,7 @@ fn controller_loop(
                 length_us: length_us.unwrap_or(0),
                 scan_progress,
                 scan_complete,
+                scan_paused: scan_paused_now && !scan_complete,
                 active_segment: None,
                 manual_override,
                 manual_dialogue_alert: false,
@@ -1663,7 +1741,7 @@ fn controller_loop(
         j.cancel();
     }
     if let Some(mut ps) = prescan.take() {
-        ps.stop();
+        ps.cancel_async();
     }
     store.save_if_dirty();
 }
